@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Lay Low</title>
+  <meta name="description" content="A hider’s card deck for transit hide-and-seek.">
+  <meta name="theme-color" content="#2b4c9f">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Extra+Condensed:wght@800&family=Sofia+Sans:wght@400;600;700&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1 class="top__name">Lay Low</h1>
+    <label class="top__size">Game size
+      <select id="size">
+        <option value="small">Small</option>
+        <option value="medium">Medium</option>
+        <option value="large">Large</option>
+      </select>
+    </label>
+  </header>
+  <main class="layout">
+    <section class="envelope" aria-labelledby="ask-title">
+      <div class="envelope__window" id="ask"></div>
+    </section>
+    <section class="hand" id="hand" aria-labelledby="hand-title"></section>
+  </main>
+  <footer class="foot">
+    <p>An unofficial fan project, not affiliated with Jet Lag: The Game, Nebula or Wendover Productions.</p>
+  </footer>
+  <dialog class="sheet" id="sheet" aria-labelledby="sheet-title"></dialog>
+  <div class="toast" id="toast" role="status"></div>
+  <noscript>Lay Low needs JavaScript to shuffle and deal the cards.</noscript>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>

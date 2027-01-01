@@ -1,0 +1,14 @@
+{
+  "name": "lay-low",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A hider's card deck for transit hide-and-seek",
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/serve.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
