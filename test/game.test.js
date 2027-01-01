@@ -18,6 +18,7 @@ test('the deck has 100 cards with unique ids', () => {
 test('every card is complete and has no unfilled size text', () => {
   for (const info of CARDS) {
     assert.ok(info.minutes || info.text || info.tell, info.id);
+    if (info.lasts) assert.equal(info.lasts.length, 3, info.id);
     for (const text of [info.text, info.tell, info.cost?.task].filter(Boolean)) {
       for (const size of ['small', 'medium', 'large']) {
         assert.doesNotMatch(game.fill(text, size), /[{}|]|undefined/, info.id);
@@ -58,10 +59,10 @@ test('a full hand has to make room before the draw happens', () => {
 });
 
 test('cancelling a draw keeps what was played and gives back the open tab', () => {
-  let state = { ...withHand('bad-poetry', 'time-1', 'time-1', 'time-1', 'time-1', 'time-1'), extraDraws: 2 };
+  let state = { ...withHand('tennyson', 'time-1', 'time-1', 'time-1', 'time-1', 'time-1'), extraDraws: 2 };
   state = game.answerQuestion(state, 'tentacles');
   assert.equal(state.extraDraws, 1);
-  state = game.cancelDraw(game.dismiss(play(state, 'bad-poetry')));
+  state = game.cancelDraw(game.dismiss(play(state, 'tennyson')));
   assert.equal(state.pending, null);
   assert.equal(state.extraDraws, 2);
   assert.equal(state.hand.length, 5);
@@ -80,10 +81,10 @@ test('raising the hand limit makes room too', () => {
 });
 
 test('a curse played to make room is announced before the draw', () => {
-  let state = withHand('bad-poetry', 'time-1', 'time-1', 'time-1', 'time-1', 'time-1');
-  state = play(game.answerQuestion(state, 'photo'), 'bad-poetry');
+  let state = withHand('tennyson', 'time-1', 'time-1', 'time-1', 'time-1', 'time-1');
+  state = play(game.answerQuestion(state, 'photo'), 'tennyson');
   assert.equal(state.step, null);
-  assert.equal(state.announce.id, 'bad-poetry');
+  assert.equal(state.announce.id, 'tennyson');
   state = game.dismiss(state);
   assert.equal(state.announce, null);
   assert.equal(state.step.type, 'pick');
@@ -155,6 +156,34 @@ test('open tab adds two cards to exactly two questions', () => {
     state = game.keepCards(state, [state.step.cards[0].uid]);
   }
   assert.deepEqual(drawn, [4, 4, 2]);
+});
+
+test('asking again costs a second, separate draw', () => {
+  let state = game.answerQuestion(game.newGame(), 'matching', { times: 2 });
+  state = game.keepCards(state, [state.step.cards[0].uid]);
+  assert.equal(state.step.cards.length, 3, 'the second draw follows the first');
+  state = game.keepCards(state, [state.step.cards[0].uid]);
+  assert.equal(state.step, null);
+  assert.equal(state.hand.length, 2);
+});
+
+test('a question by link can be answered once, or refused for no cards', () => {
+  const ask = { id: 'abcdef', cat: 'radar', opt: '5', at: [50.7, -1.3], from: null, times: 1 };
+  let state = game.receive(withHand('no-comment'), ask);
+  const answered = game.answerIncoming(state);
+  assert.equal(answered.step.cards.length, 2);
+  assert.equal(game.receive({ ...answered, step: null }, ask).incoming, null);
+  state = play(state, 'no-comment');
+  assert.equal(state.incoming, null);
+  assert.equal(state.step, null);
+  assert.match(state.announce.uid, /^[a-z0-9]{6}$/);
+  assert.equal(game.receive(state, ask).incoming, null);
+});
+
+test('a thermometer cannot be scrambled', () => {
+  const ask = { id: 'abcdef', cat: 'thermometer', opt: '2', at: [50.7, -1.3], from: [50.7, -1.2], times: 1 };
+  const state = game.receive(withHand('scramble'), ask);
+  assert.equal(play(state, 'scramble'), state);
 });
 
 test('time bonuses cannot be played and add up by game size', () => {

@@ -1,375 +1,174 @@
-// Draws the game state and turns taps into calls to game.js.
+// Starts the game, switches between the three screens and handles everything they share.
 
-import { QUESTIONS, SIZES } from './cards.js';
-import * as game from './game.js';
+import { SIZES } from './cards.js';
+import { createHide } from './hide.js';
+import { createSeek } from './seek.js';
+import { HIDING_MINUTES } from './clock.js';
+import { miles, onIsland } from './geo.js';
+import { STOPS } from './island.js';
+import { readLink, setupLink } from './links.js';
+import { rulesPage } from './rules.js';
+import { openStops, stopKey } from './seeker.js';
+import { $, DAY_NAMES, escapeHtml, gameText, load, locate, save, SIZE_NAMES, stopBuses, stopLabel } from './ui.js';
 
-const SAVE_KEY = 'lay-low';
-const UNDO_LIMIT = 30;
+const SETUP_KEY = 'lay-low-setup';
+const PAGES = ['hide', 'seek', 'rules'];
 
-const $ = (id) => document.getElementById(id);
+const today = () => ({ 0: 2, 6: 1 }[new Date().getDay()] ?? 0);
+const validSetup = (s) => SIZES.includes(s?.size) && [0, 1, 2].includes(s.day) && (s.side === null || PAGES.includes(s.side));
+
+const page = $('page');
 const sheet = $('sheet');
 const toastBox = $('toast');
 
-let { state, history } = load();
-let view = null; // a sheet the hider opened: { type: 'card', uid } | { type: 'log' } | { type: 'new' }
-let selected = []; // uids chosen in the open sheet, oldest first
-let shownSheet = ''; // which sheet is on screen, so it only animates when it changes
+let shownPage = '';
+let shownSheet = '';
+let current = null; // the page on screen: start, hide, seek or rules
+let waiting = null; // a link opened before the player has picked a side
 
-// Saving ------------------------------------------------------------------
+const app = {
+  setup: load(SETUP_KEY, validSetup) ?? { side: null, size: 'medium', day: today() },
+  base: `${location.origin}${location.pathname}`,
+  view: null,
+  sheet,
+  render,
+  toast,
+  share,
+  open(view) {
+    app.view = view;
+    renderSheet();
+  },
+};
+const sides = { hide: createHide(app), seek: createSeek(app) };
+const side = () => sides[current];
 
-function load() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SAVE_KEY));
-    if (game.isValidSave(saved?.state)) {
-      return { state: saved.state, history: (saved.history ?? []).filter(game.isValidSave) };
-    }
-  } catch { /* unreadable save: start fresh */ }
-  return { state: game.newGame(), history: [] };
-}
+// Pages ---------------------------------------------------------------------
 
-function save() {
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify({ state, history }));
-  } catch { /* storage is full or blocked: the game still works until the tab closes */ }
-}
+const pick = (name, options, chosen) => `<select id="${name}">${options.map(([value, text]) =>
+  `<option value="${value}" ${String(value) === String(chosen) ? 'selected' : ''}>${text}</option>`).join('')}</select>`;
 
-function commit(next, { undoable = true } = {}) {
-  if (next === state) return;
-  if (undoable) history = [...history, state].slice(-UNDO_LIMIT);
-  state = next;
-  view = null;
-  save();
-  render();
-}
+const setupFields = () => `<div class="setup">
+  <label class="field">Game length ${pick('size', SIZES.map((s) => [s, `${SIZE_NAMES[s]}, ${HIDING_MINUTES[s]} minutes to hide`]), app.setup.size)}</label>
+  <label class="field">Day you’re playing ${pick('day', DAY_NAMES.map((name, i) => [i, name]), app.setup.day)}</label>
+</div>`;
 
-function undo() {
-  if (!history.length) return;
-  state = { ...history.at(-1), size: state.size };
-  history = history.slice(0, -1);
-  view = null;
-  save();
-  render();
-}
-
-// Pieces ------------------------------------------------------------------
-
-const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const fill = (text) => game.fill(text, state.size);
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const KIND_NAMES = { time: 'Time bonus', power: 'Powerup', curse: 'Curse' };
-const COST_NAMES = { power: 'powerup', time: 'time bonus' };
-
-const minutes = (info) => info.minutes[SIZES.indexOf(state.size)];
-const title = (info) => (info.minutes ? `+${minutes(info)} min` : info.name);
-
-function summary(info) {
-  if (info.minutes) return `Adds ${minutes(info)} minutes to your time if you’re holding it when you’re found.`;
-  return fill(info.text ?? info.tell);
-}
-
-function costText({ cost }) {
-  if (!cost) return '';
-  const parts = [];
-  if (cost.discard === 'hand') parts.push('Discard the rest of your hand.');
-  else if (cost.discard === 1) parts.push(`Discard 1 other ${COST_NAMES[cost.only] ?? 'card'}.`);
-  else if (cost.discard) parts.push(`Discard ${cost.discard} other cards.`);
-  if (cost.task) parts.push(fill(cost.task));
-  return parts.join(' ');
-}
-
-function smallCard(card) {
-  const info = game.cardInfo(card);
-  const face = info.minutes
-    ? `<span class="card__minutes">${minutes(info)}</span><span class="card__unit">min</span>`
-    : `<span class="card__name">${info.name}</span>`;
-  return `<li><button class="card ink-${info.kind}" data-do="open" data-uid="${card.uid}">
-    <span class="card__band tint"></span>
-    <span class="card__face">${face}</span>
-    <span class="card__kind">${KIND_NAMES[info.kind]}</span>
-  </button></li>`;
-}
-
-function ticketBody(info) {
-  const cost = costText(info);
-  return `<span class="ticket__band tint"></span>
-    <span class="ticket__text">
-      <span class="ticket__kind">${KIND_NAMES[info.kind]}</span>
-      <span class="ticket__name">${title(info)}</span>
-      <span class="ticket__rule">${summary(info)}</span>
-      ${cost ? `<span class="ticket__cost"><b>To play:</b> ${cost}</span>` : ''}
-    </span>`;
-}
-
-function choices(cards, { locked = false, reveal = false } = {}) {
-  const items = cards.map((card, i) => {
-    const info = game.cardInfo(card);
-    const body = ticketBody(info);
-    const ticket = locked
-      ? `<div class="ticket ink-${info.kind}">${body}</div>`
-      : `<button class="ticket ink-${info.kind}" data-do="choose" data-uid="${card.uid}" aria-pressed="false">${body}</button>`;
-    return `<li class="${reveal ? 'reveal' : ''}" style="--i:${i}">${ticket}</li>`;
-  });
-  return `<ul class="tickets">${items.join('')}</ul>`;
-}
-
-// The page ----------------------------------------------------------------
-
-function renderAsk() {
-  const room = game.roomNeeded(state);
-  if (room > 0) {
-    $('ask').innerHTML = `
-      <h2 id="ask-title">Make room first</h2>
-      <p class="envelope__note">Your hand is too full for this draw. Play or discard ${plural(room, 'card')} to continue.</p>
-      <div class="row"><button class="button" data-do="cancel">Cancel draw</button></div>`;
-    return;
-  }
-  const notes = [];
-  if (state.freeQuestions) notes.push('Local knowledge is active: their next question earns you no cards.');
-  if (state.extraDraws) notes.push(`Open tab is active: 2 extra cards for the next ${plural(state.extraDraws, 'question')}.`);
-  $('ask').innerHTML = `
-    <h2 id="ask-title">Which question did you answer?</h2>
-    ${notes.map((note) => `<p class="envelope__note">${note}</p>`).join('')}
-    <div class="questions">
-      ${QUESTIONS.map(({ id, name, draw, keep }) => `
-        <button class="question" data-do="answer" data-id="${id}">
-          <span class="question__name">${name}</span>
-          <span class="question__deal">Draw ${draw}, keep ${keep}</span>
-        </button>`).join('')}
+function renderStart() {
+  page.innerHTML = `<section class="envelope start" aria-labelledby="start-title"><div class="envelope__window">
+    <h2 id="start-title">Who are you this round?</h2>
+    ${waiting ? '<p class="envelope__note">Pick a side to open your message.</p>' : ''}
+    <div class="sides">
+      <button class="side" data-do="go" data-page="hide"><b>I’m hiding</b><span>Draw cards, answer questions, run the clock</span></button>
+      <button class="side" data-do="go" data-page="seek"><b>We’re seeking</b><span>Ask questions and narrow down the map</span></button>
     </div>
-    <p class="envelope__count">${plural(state.deck.length, 'card')} left in the deck</p>`;
+    ${setupFields()}
+    <div class="row"><button class="button" data-do="send-setup">Send setup to the others</button>
+    <button class="button" data-do="go" data-page="rules">How to play</button></div>
+  </div></section>`;
 }
 
-function renderHand() {
-  const { hand, handLimit } = state;
-  const time = game.timeInHand(state);
-  const empty = Math.max(0, handLimit - hand.length);
-  $('hand').innerHTML = `
-    <div class="hand__head">
-      <h2 id="hand-title">Your hand</h2>
-      <p>${hand.length} of ${handLimit} cards${time ? `, worth <b>${time} minutes</b>` : ''}</p>
-    </div>
-    <ul class="cards">
-      ${hand.map(smallCard).join('')}
-      ${'<li class="slot tint" aria-hidden="true"></li>'.repeat(empty)}
-    </ul>
-    <div class="row row--even">
-      <button class="button" data-do="undo" ${history.length ? '' : 'disabled'}>Undo</button>
-      <button class="button" data-do="log">Played cards</button>
-      <button class="button" data-do="new">New game</button>
-    </div>`;
-}
-
-// Sheets ------------------------------------------------------------------
-
-// Each returns { key, html, close }, where close says if it can be dismissed.
-
-function pickSheet({ cards, keep }) {
-  if (!cards.length) {
-    return {
-      key: 'empty',
-      html: `<h2 id="sheet-title">The deck is empty</h2>
-        <p>Every card is in your hand, so there’s nothing left to draw.</p>
-        <button class="button button--main" data-do="keep">Close</button>`,
-    };
+function render() {
+  const next = current ?? 'start';
+  if (next !== shownPage) {
+    shownPage = next;
+    if (sides[next]) sides[next].mount(page);
+    window.scrollTo(0, 0);
   }
-  const locked = cards.length === keep;
-  selected = locked ? cards.map((card) => card.uid) : [];
-  return {
-    key: `pick ${cards.map((card) => card.uid)}`,
-    html: `<h2 id="sheet-title">${locked ? 'You drew' : `Keep ${plural(keep, 'card')}`}</h2>
-      ${choices(cards, { locked, reveal: true })}
-      <div class="sheet__actions">
-        <button class="button button--main" data-do="keep" data-need="${keep}" data-verb="Keep"></button>
-      </div>`,
-  };
+  for (const link of document.querySelectorAll('.top__nav button')) {
+    if (link.dataset.page === next) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  $('setup').hidden = !sides[next];
+  $('setup').querySelector('span').textContent = gameText(app.setup);
+  if (next === 'start') renderStart();
+  else if (next === 'rules') page.innerHTML = rulesPage(app.setup);
+  else sides[next].render();
+  renderSheet();
 }
 
-function paySheet({ count, only }) {
-  const options = state.hand.filter((card) => !only || game.cardInfo(card).kind === only);
-  return {
-    key: `pay ${state.log.length}`,
-    html: `<h2 id="sheet-title">Discard ${plural(count, COST_NAMES[only] ?? 'card')} to play this</h2>
-      ${choices(options)}
-      <div class="sheet__actions">
-        <button class="button button--main" data-do="pay" data-need="${count}" data-verb="Discard"></button>
-        <button class="button" data-do="undo">Take it back</button>
-      </div>`,
-  };
+function go(target) {
+  current = target;
+  app.view = null;
+  if (target !== 'rules') {
+    app.setup = { ...app.setup, side: target };
+    save(SETUP_KEY, app.setup);
+  }
+  render();
+  if (waiting && sides[target]) {
+    const link = waiting;
+    waiting = null;
+    sides[target].receive(link);
+  }
 }
 
-const copySheet = () => ({
-  key: `copy ${state.copies}`,
-  html: `<h2 id="sheet-title">Choose a card to copy</h2>
-    ${choices(state.hand)}
-    <div class="sheet__actions">
-      <button class="button button--main" data-do="copy" data-need="1" data-verb="Copy"></button>
-      <button class="button" data-do="undo">Take it back</button>
-    </div>`,
-});
+// Sheets --------------------------------------------------------------------
 
-const freeSheet = () => ({
-  key: 'free',
-  html: `<h2 id="sheet-title">No cards for this question</h2>
-    <p>That was the price of playing Local knowledge. Their next question earns cards as usual.</p>
-    <div class="sheet__actions">
-      <button class="button button--main" data-do="dismiss">Continue</button>
-      <button class="button" data-do="undo">Undo</button>
-    </div>`,
-});
+function stopRows(search, near) {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  let list = app.view.day === null ? STOPS : openStops(app.view.day);
+  list = list.filter((stop) => words.every((word) => `${stop.name} ${stop.place}`.toLowerCase().includes(word)));
+  if (near) list = [...list].sort((a, b) => miles(a.at, near) - miles(b.at, near));
+  const rows = list.slice(0, 25).map((stop) => `<li><button class="option" data-do="pick-stop" data-key="${escapeHtml(stopKey(stop))}">
+    <b>${stopLabel(stop)}</b><span>${near ? `${miles(stop.at, near).toFixed(1)} miles away. ` : ''}${stopBuses(stop, app.view.day ?? app.setup.day)}</span></button></li>`);
+  if (!rows.length) return '<li>No stops match that. Try the village or the road name.</li>';
+  return rows.join('') + (list.length > 25 ? `<li>${list.length - 25} more. Keep typing to narrow it down.</li>` : '');
+}
 
-const tellSheet = (played) => ({
-  key: `tell ${state.log.length}`,
-  html: `<h2 id="sheet-title">Tell the seekers</h2>
-    <p class="message">${escapeHtml(game.messageFor(state, played))}</p>
-    <div class="sheet__actions">
-      <button class="button button--main" data-do="share">${navigator.share ? 'Send message' : 'Copy message'}</button>
-      <button class="button" data-do="dismiss">Done</button>
-      <button class="button" data-do="undo">Take it back</button>
-    </div>`,
-});
-
-function cardSheet({ uid }) {
-  const card = state.hand.find((c) => c.uid === uid);
-  const info = game.cardInfo(card);
-  const blocked = game.blockedReason(state, card);
-  const cost = costText(info);
-  return {
-    key: `card ${uid}`,
+const shared = {
+  stops: ({ title }) => ({
+    key: `stops ${title}`,
     close: true,
-    html: `<div class="big ink-${info.kind}">
-        <div class="big__band tint"></div>
-        <div class="big__text">
-          <p class="big__kind">${KIND_NAMES[info.kind]}</p>
-          <h2 id="sheet-title">${title(info)}</h2>
-          <p>${summary(info)}</p>
-          ${cost ? `<p class="big__cost"><b>To play:</b> ${cost}</p>` : ''}
-        </div>
-      </div>
-      ${info.ask && !blocked ? `<label class="field">${info.ask}
-        <input id="note" maxlength="40" autocomplete="off"></label>` : ''}
-      ${blocked && info.kind !== 'time' ? `<p class="blocked">${blocked}</p>` : ''}
-      <div class="sheet__actions">
-        ${info.kind === 'time' ? '' : `<button class="button button--main" data-do="play" data-uid="${uid}"
-          ${blocked ? 'disabled' : ''}>Play card</button>`}
-        <button class="button" data-do="discard" data-uid="${uid}">Discard</button>
-        <button class="button" data-do="close">Back to hand</button>
-      </div>`,
-  };
-}
-
-function logSheet() {
-  const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-  const items = state.log.map((entry) => {
-    const info = game.cardInfo(entry);
-    return `<li class="ticket ink-${info.kind}">
-      <span class="ticket__band tint"></span>
-      <span class="ticket__text">
-        <span class="ticket__kind">Played at ${time.format(entry.at)}</span>
-        <span class="ticket__name">${info.name}</span>
-        <span class="ticket__rule">${summary(info)}</span>
-        ${entry.note ? `<span class="ticket__cost"><b>${info.ask}:</b> ${escapeHtml(entry.note)}</span>` : ''}
-      </span></li>`;
-  });
-  return {
-    key: 'log',
+    html: `<h2 id="sheet-title">${title}</h2>
+      <div class="row"><button class="button button--main" data-do="locate">Use my location</button></div>
+      <label class="field">Or search for a stop <input id="search" type="search" autocomplete="off" placeholder="Stop, village or station"></label>
+      <ul class="options" id="results">${stopRows('', null)}</ul>
+      <div class="sheet__actions"><button class="button" data-do="close">Back</button></div>`,
+  }),
+  paste: () => ({
+    key: 'paste',
     close: true,
-    html: `<h2 id="sheet-title">Played cards</h2>
-      ${items.length ? `<ul class="tickets">${items.join('')}</ul>` : '<p>Cards you play will be listed here with the time you played them.</p>'}
-      <div class="sheet__actions"><button class="button button--main" data-do="close">Back to hand</button></div>`,
-  };
-}
-
-const newSheet = () => ({
-  key: 'new',
-  close: true,
-  html: `<h2 id="sheet-title">Start a new game?</h2>
-    <p>This empties your hand, clears your played cards and shuffles a full deck.</p>
-    <div class="sheet__actions">
-      <button class="button button--main" data-do="restart">Start new game</button>
-      <button class="button" data-do="close">Keep playing</button>
-    </div>`,
-});
-
-function currentSheet() {
-  const { step, announce } = state;
-  if (step) return { pick: pickSheet, pay: paySheet, copy: copySheet, free: freeSheet }[step.type](step);
-  if (announce) return tellSheet(announce);
-  if (view) return { card: cardSheet, log: logSheet, new: newSheet }[view.type](view);
-  return null;
-}
+    html: `<h2 id="sheet-title">Paste a message</h2>
+      <label class="field">Copy the whole message from your group chat <textarea id="pasted" rows="5"></textarea></label>
+      <div class="sheet__actions"><button class="button button--main" data-do="read-paste">Open message</button>
+      <button class="button" data-do="close">Back</button></div>`,
+  }),
+  copy: ({ text }) => ({
+    key: 'copy',
+    close: true,
+    html: `<h2 id="sheet-title">Copy this message</h2>
+      <p>Select it all, copy it, and paste it into your group chat.</p>
+      <p class="message message--all">${escapeHtml(text)}</p>
+      <div class="sheet__actions"><button class="button button--main" data-do="copied">I’ve sent it</button>
+      <button class="button" data-do="close">Back</button></div>`,
+  }),
+  setup: () => ({
+    key: 'setup',
+    close: true,
+    html: `<h2 id="sheet-title">Game setup</h2><p>Everyone has to choose the same, or your maps won’t match.</p>${setupFields()}
+      <div class="sheet__actions"><button class="button button--main" data-do="close">Done</button>
+      <button class="button" data-do="send-setup">Send setup to the others</button></div>`,
+  }),
+};
 
 function renderSheet() {
-  selected = [];
-  const current = currentSheet();
-  if (!current) {
+  const type = app.view?.type;
+  const content = (type === 'copy' && shared.copy(app.view)) || side()?.sheet() || (shared[type] && shared[type](app.view)) || null;
+  if (!content) {
+    app.view = null;
     shownSheet = '';
     if (sheet.open) sheet.close();
     return;
   }
-  sheet.dataset.close = current.close ? 'yes' : '';
-  if (current.key !== shownSheet) {
-    sheet.innerHTML = current.html;
+  sheet.dataset.close = content.close ? 'yes' : '';
+  if (content.key !== shownSheet) {
+    sheet.innerHTML = content.html;
     sheet.scrollTop = 0;
-    shownSheet = current.key;
+    shownSheet = content.key;
   }
   if (!sheet.open) sheet.showModal();
-  renderSelection();
+  content.after?.();
 }
 
-// Updated in place so choosing a card doesn't replay the reveal or lose focus.
-function renderSelection() {
-  for (const ticket of sheet.querySelectorAll('[data-do="choose"]')) {
-    ticket.setAttribute('aria-pressed', selected.includes(ticket.dataset.uid));
-  }
-  const button = sheet.querySelector('[data-need]');
-  if (!button) return;
-  const need = Number(button.dataset.need);
-  const missing = need - selected.length;
-  button.disabled = missing > 0;
-  button.textContent = missing > 0
-    ? `Choose ${missing}${selected.length ? ' more' : ''}`
-    : `${button.dataset.verb} ${plural(need, 'card')}`;
-}
-
-function render() {
-  $('size').value = state.size;
-  renderAsk();
-  renderHand();
-  renderSheet();
-}
-
-// Actions -----------------------------------------------------------------
-
-function choose(uid) {
-  const need = Number(sheet.querySelector('[data-need]').dataset.need);
-  if (selected.includes(uid)) selected = selected.filter((other) => other !== uid);
-  else selected = [...selected, uid].slice(-need);
-  renderSelection();
-}
-
-function play(uid) {
-  const input = $('note');
-  const note = input?.value.trim() ?? '';
-  if (input && !note) {
-    input.focus();
-    toast(`Type ${input.closest('label').firstChild.textContent.trim().toLowerCase()} first`);
-    return;
-  }
-  commit(game.playCard(state, uid, { note }));
-}
-
-async function share() {
-  const text = game.messageFor(state, state.announce);
-  try {
-    if (navigator.share) await navigator.share({ text });
-    else {
-      await navigator.clipboard.writeText(text);
-      toast('Message copied');
-    }
-  } catch (error) {
-    if (error.name !== 'AbortError') toast('That didn’t work. Select the message and copy it instead.');
-  }
-}
+// Messages ------------------------------------------------------------------
 
 let toastTimer;
 function toast(text) {
@@ -377,65 +176,137 @@ function toast(text) {
   (sheet.open ? sheet : document.body).append(toastBox);
   toastBox.textContent = text;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastBox.textContent = ''; }, 3000);
+  toastTimer = setTimeout(() => { toastBox.textContent = ''; }, 4500);
 }
 
-function openView(next) {
-  view = next;
-  renderSheet();
+// Hands a message to the phone's share menu, or the clipboard. `then` runs once it has gone.
+async function share(text, then) {
+  try {
+    if (navigator.share) await navigator.share({ text });
+    else {
+      await navigator.clipboard.writeText(text);
+      toast('Copied. Paste it into your group chat.');
+    }
+  } catch (error) {
+    if (error.name !== 'AbortError') app.open({ type: 'copy', text, then });
+    return;
+  }
+  then();
 }
+
+function receive(link) {
+  if (link.type === 'setup') {
+    changeSetup({ size: link.size, day: link.day });
+    toast(`Set up for a ${gameText(app.setup).replace(/^./, (c) => c.toLowerCase())}.`);
+  } else if (side()) side().receive(link);
+  else if (app.setup.side) {
+    current = app.setup.side;
+    render();
+    side().receive(link);
+  } else {
+    waiting = link;
+    render();
+  }
+}
+
+function changeSetup(changes) {
+  app.setup = { ...app.setup, ...changes };
+  save(SETUP_KEY, app.setup);
+  render();
+}
+
+function readAddress() {
+  const { hash } = location;
+  const link = readLink(hash);
+  // Clear it so a refresh or the back button doesn't open the same message twice.
+  if (location.hash) window.history.replaceState(null, '', location.pathname + location.search);
+  if (link) receive(link);
+  else if (/^#(ask|ans|play|setup)=/.test(hash)) toast('That link got cut short. Copy the whole message and paste it here instead.');
+}
+
+async function useLocation() {
+  const { view } = app;
+  toast('Finding you…');
+  try {
+    const at = await locate();
+    if (app.view !== view) return;
+    if (!onIsland(at)) throw new Error('You don’t seem to be on the Island. Choose a stop instead.');
+    toast('Found you.');
+    if (view.at) view.at(at);
+    else {
+      view.near = at;
+      $('results').innerHTML = stopRows($('search').value, at);
+    }
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+// Events --------------------------------------------------------------------
 
 const actions = {
-  answer: ({ id }) => commit(game.answerQuestion(state, id)),
-  cancel: () => commit(game.cancelDraw(state)),
-  open: ({ uid }) => openView({ type: 'card', uid }),
-  log: () => openView({ type: 'log' }),
-  new: () => openView({ type: 'new' }),
-  close: () => openView(null),
-  choose: ({ uid }) => choose(uid),
-  keep: () => commit(game.keepCards(state, selected)),
-  pay: () => commit(game.payCards(state, selected)),
-  copy: () => commit(game.copyCard(state, selected[0])),
-  play: ({ uid }) => play(uid),
-  discard: ({ uid }) => commit(game.discardCard(state, uid)),
-  dismiss: () => commit(game.dismiss(state)),
-  restart: () => commit(game.newGame(state.size)),
-  undo,
-  share,
+  go: ({ page: target }) => go(target),
+  close: () => app.open(null),
+  setup: () => app.open({ type: 'setup' }),
+  paste: () => app.open({ type: 'paste' }),
+  'send-setup': () => share(`We’re playing Lay Low. ${gameText(app.setup)}. Tap to set up your phone: ${setupLink(app.base, app.setup)}`, () => {}),
+  'read-paste': () => {
+    const link = readLink($('pasted').value);
+    if (!link) {
+      toast('There’s no Lay Low link in that. Copy the whole message, including the link.');
+      return;
+    }
+    app.open(null);
+    toast('');
+    receive(link);
+  },
+  copied: () => {
+    const { then } = app.view;
+    app.open(null);
+    then();
+  },
+  locate: useLocation,
+  'pick-stop': ({ key }) => app.view.pick(key),
+  jump: ({ id }) => {
+    const heading = document.querySelector(`#rules-${id} h2`);
+    heading.scrollIntoView();
+    heading.focus({ preventScroll: true });
+  },
 };
 
 document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-do]');
-  if (button) actions[button.dataset.do](button.dataset);
-  else if (event.target === sheet && sheet.dataset.close) openView(null);
+  if (button) (side()?.actions[button.dataset.do] ?? actions[button.dataset.do])(button.dataset);
+  else if (event.target === sheet && sheet.dataset.close) app.open(null);
+});
+
+document.addEventListener('change', ({ target }) => {
+  if (target.id === 'size') changeSetup({ size: target.value });
+  if (target.id === 'day') changeSetup({ day: Number(target.value) });
+});
+
+sheet.addEventListener('input', ({ target }) => {
+  if (target.id === 'search') $('results').innerHTML = stopRows(target.value, app.view.near);
 });
 
 sheet.addEventListener('keydown', (event) => {
   // Chrome lets a second Escape close any dialog, so stop it at the key press.
   if (event.key === 'Escape') {
     event.preventDefault();
-    if (sheet.dataset.close) openView(null);
-  } else if (event.key === 'Enter' && event.target.id === 'note') {
-    play(view.uid);
-  }
+    if (sheet.dataset.close) app.open(null);
+  } else if (event.key === 'Enter' && event.target.tagName === 'INPUT') side()?.enter(event.target);
 });
 
 sheet.addEventListener('cancel', (event) => {
   event.preventDefault();
-  if (sheet.dataset.close) openView(null);
+  if (sheet.dataset.close) app.open(null);
 });
 
-$('size').addEventListener('change', (event) => {
-  commit({ ...state, size: event.target.value }, { undoable: false });
-});
+window.addEventListener('hashchange', readAddress);
+setInterval(() => side()?.tick(), 1000);
 
-// Keep two open tabs from overwriting each other's game.
-window.addEventListener('storage', (event) => {
-  if (event.key !== SAVE_KEY) return;
-  ({ state, history } = load());
-  view = null;
-  render();
-});
-
-save();
+current = app.setup.side;
 render();
+readAddress();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* still works online */ });

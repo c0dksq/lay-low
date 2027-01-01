@@ -1,8 +1,8 @@
 {
   "name": "lay-low",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "A hider's card deck for transit hide-and-seek",
+  "description": "Hide and seek across the Isle of Wight, by bus and train",
   "type": "module",
   "scripts": {
     "start": "node scripts/serve.js",

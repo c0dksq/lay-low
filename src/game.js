@@ -8,10 +8,11 @@
 //                   { type: 'free' }                told that no cards were earned
 // state.pending   a question's draw that is waiting for room in the hand
 // state.announce  a card the seekers still need to be told about
+// state.incoming  a question that arrived by link and hasn't been answered yet
 
 import { CARDS, EXTRA_DRAW_CARDS, HAND_LIMIT, QUESTIONS, SIZES } from './cards.js';
 
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 const byId = new Map(CARDS.map((card) => [card.id, card]));
 
@@ -57,7 +58,14 @@ export function newGame(size = 'medium', random = randomInt) {
     step: null,
     then: null,
     announce: null,
+    incoming: null,
+    answered: [], // ids of questions already dealt with
   };
+}
+
+export function newId(random = randomInt) {
+  const letters = 'abcdefghjkmnpqrstuvwxyz23456789';
+  return Array.from({ length: 6 }, () => letters[random(letters.length)]).join('');
 }
 
 // True when the hider can do things freely: open, play or discard cards.
@@ -91,6 +99,7 @@ export function blockedReason(state, card) {
     const plural = need === 1 ? '' : what.endsWith('s') ? 'es' : 's';
     return `You need ${need} other ${what}${plural} in your hand to pay for this.`;
   }
+  if (card.id === 'scramble' && state.incoming?.cat === 'thermometer') return 'You can’t scramble a thermometer.';
   if (info.then?.copy && others < 1) return 'You need another card in your hand to copy.';
   return null;
 }
@@ -113,8 +122,9 @@ function startDraw(state, draw, keep, random) {
 // Moves a waiting question draw along once nothing else is in the way.
 function settle(state, random) {
   if (!state.pending || !canAct(state) || roomNeeded(state) > 0) return state;
-  const { draw, keep } = state.pending;
-  return startDraw({ ...state, pending: null }, draw, keep, random);
+  const { draw, keep, times } = state.pending;
+  const pending = times > 1 ? { ...state.pending, times: times - 1, extra: false } : null;
+  return startDraw({ ...state, pending }, draw, keep, random);
 }
 
 // Applies what a card does once its cost has been paid.
@@ -138,7 +148,8 @@ const toDiscards = (state, cards) => [...state.discards, ...cards.filter((card) 
 
 const without = (cards, uids) => cards.filter((card) => !uids.includes(card.uid));
 
-export function answerQuestion(state, questionId, random = randomInt) {
+// A question asked for the second time is drawn for twice, and so on.
+export function answerQuestion(state, questionId, { times = 1, random = randomInt } = {}) {
   const question = QUESTIONS.find(({ id }) => id === questionId);
   if (!question || !canAct(state) || state.pending) return state;
   if (state.freeQuestions > 0) {
@@ -148,8 +159,25 @@ export function answerQuestion(state, questionId, random = randomInt) {
   return settle({
     ...state,
     extraDraws: state.extraDraws - (extra ? 1 : 0),
-    pending: { draw: question.draw + (extra ? EXTRA_DRAW_CARDS : 0), keep: question.keep, extra },
+    pending: { draw: question.draw + (extra ? EXTRA_DRAW_CARDS : 0), keep: question.keep, extra, times },
   }, random);
+}
+
+export function receive(state, ask) {
+  if (state.answered.includes(ask.id) || state.incoming?.id === ask.id) return state;
+  return { ...state, incoming: ask };
+}
+
+// Clears the waiting question without drawing for it.
+export function setAside(state) {
+  if (!state.incoming) return state;
+  return { ...state, incoming: null, answered: [...state.answered, state.incoming.id].slice(-200) };
+}
+
+export function answerIncoming(state, random = randomInt) {
+  if (!state.incoming || !canAct(state) || state.pending) return state;
+  const { cat, times } = state.incoming;
+  return answerQuestion(setAside(state), cat, { times, random });
 }
 
 // Drops a waiting draw without touching cards already played to make room.
@@ -186,12 +214,12 @@ export function playCard(state, uid, { note = '', now = Date.now(), random = ran
   if (!card || !canAct(state) || blockedReason(state, card)) return state;
   const info = cardInfo(card);
   const next = {
-    ...state,
+    ...(info.replaces ? setAside(state) : state),
     hand: without(state.hand, [uid]),
     discards: toDiscards(state, [card]),
     log: [{ id: card.id, at: now, note }, ...state.log],
     then: info.then ?? null,
-    announce: info.tell ? { id: card.id, note } : null,
+    announce: info.tell ? { id: card.id, note, uid: newId() } : null,
   };
   const cost = info.cost?.discard;
   if (cost === 'hand') {
@@ -237,7 +265,8 @@ export function dismiss(state, random = randomInt) {
 export function messageFor(state, { id, note }) {
   const info = byId.get(id);
   const title = info.kind === 'curse' ? `You’ve been cursed: ${info.name}` : `I played ${info.name}`;
-  const detail = info.ask && note ? `\n\n${info.ask.replace('Your', 'My')}: ${note}` : '';
+  const label = info.ask?.startsWith('Your') ? `\n\n${info.ask.replace('Your', 'My')}: ` : ' ';
+  const detail = info.ask && note ? `${label}${note}` : '';
   return `${title}\n\n${fill(info.tell, state.size)}${detail}`;
 }
 
