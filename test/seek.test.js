@@ -127,10 +127,10 @@ test('moving retires the old clues', () => {
 });
 
 test('curses block questions until they’re done', () => {
-  let state = seek.addCurse(seek.newSearch(), 'tennyson', '', 1);
+  let state = seek.addCurse(seek.newSearch(), 'tennyson', '', 1, 'aaaaaa');
   state = seek.addCurse(state, 'island-time', '', 2);
   assert.deepEqual(seek.blockers(state).map(({ id }) => id), ['tennyson']);
-  assert.equal(seek.blockers(seek.finishCurse(state, 1)).length, 0);
+  assert.equal(seek.blockers(seek.finishCurse(state, 'aaaaaa')).length, 0);
   assert.equal(seek.addCurse(state, 'scramble'), state);
 });
 

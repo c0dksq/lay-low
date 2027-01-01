@@ -6,12 +6,15 @@ import { createSeek } from './seek.js';
 import { HIDING_MINUTES } from './clock.js';
 import { miles, onIsland } from './geo.js';
 import { STOPS } from './island.js';
-import { readLink, setupLink } from './links.js';
+import { gameLink, readLink, readMessage, setupLink } from './links.js';
+import { canGoLive, createLive, isCode, isValidGame, showCode, tidyCode } from './live.js';
+import { newId } from './game.js';
 import { rulesPage } from './rules.js';
 import { openStops, stopKey } from './seeker.js';
 import { $, DAY_NAMES, escapeHtml, gameText, load, locate, save, SIZE_NAMES, stopBuses, stopLabel } from './ui.js';
 
 const SETUP_KEY = 'lay-low-setup';
+const LIVE_KEY = 'lay-low-live';
 const PAGES = ['hide', 'seek', 'rules'];
 
 const today = () => ({ 0: 2, 6: 1 }[new Date().getDay()] ?? 0);
@@ -26,7 +29,15 @@ let shownSheet = '';
 let current = null; // the page on screen: start, hide, seek or rules
 let waiting = null; // a link opened before the player has picked a side
 
+const live = createLive({
+  load: () => (canGoLive ? load(LIVE_KEY, isValidGame) : null),
+  save: (game) => save(LIVE_KEY, game),
+  onMessages: takeMessages,
+  onStatus: () => { renderBar(); renderSheet(); },
+});
+
 const app = {
+  live,
   setup: load(SETUP_KEY, validSetup) ?? { side: null, size: 'medium', day: today() },
   base: `${location.origin}${location.pathname}`,
   view: null,
@@ -34,6 +45,18 @@ const app = {
   render,
   toast,
   share,
+  // Sends a whole message: straight to everyone in a live game, or through the chat.
+  send(id, text, then) {
+    if (!live.on()) return share(text, then);
+    then();
+    return app.post(id, text.slice(text.lastIndexOf('#')), text);
+  },
+  // Sends something only live games need. `text` is the chat version, if it has one.
+  async post(id, body, text) {
+    if (!live.on()) return;
+    await live.send(id, body, text);
+    if (live.status() === 'offline') toast('No signal. It’ll send by itself when you’re back.');
+  },
   open(view) {
     app.view = view;
     renderSheet();
@@ -52,6 +75,28 @@ const setupFields = () => `<div class="setup">
   <label class="field">Day you’re playing ${pick('day', DAY_NAMES.map((name, i) => [i, name]), app.setup.day)}</label>
 </div>`;
 
+const STATUS = {
+  live: 'Live', connecting: 'Connecting', offline: 'No signal', over: 'Live game ended',
+};
+const statusWords = {
+  live: 'You’re connected. Messages arrive by themselves while this page is open.',
+  connecting: 'Connecting to the others.',
+  offline: 'There’s no signal. Anything you send waits here and goes out when you’re back.',
+  over: 'This game is over or full. Messages go through your group chat again.',
+};
+
+function liveBlock() {
+  if (!canGoLive) return '';
+  if (live.game()) {
+    return `<div class="where"><p><b>Live game ${showCode(live.game().code)}</b><br>${statusWords[live.status()] ?? ''}</p>
+      <button class="button" data-do="live">Open</button></div>`;
+  }
+  return `<div class="golive"><h3>Play live</h3>
+    <p>Questions, answers and curses appear on everyone’s phone by themselves.</p>
+    <div class="row"><button class="button" data-do="live-start">Start a live game</button>
+    <button class="button" data-do="live-code">Enter a code</button></div></div>`;
+}
+
 function renderStart() {
   page.innerHTML = `<section class="envelope start" aria-labelledby="start-title"><div class="envelope__window">
     <h2 id="start-title">Who are you this round?</h2>
@@ -61,9 +106,19 @@ function renderStart() {
       <button class="side" data-do="go" data-page="seek"><b>We’re seeking</b><span>Ask questions and narrow down the map</span></button>
     </div>
     ${setupFields()}
-    <div class="row"><button class="button" data-do="send-setup">Send setup to the others</button>
+    ${liveBlock()}
+    <div class="row">${live.on() ? '' : '<button class="button" data-do="send-setup">Send setup to the others</button>'}
     <button class="button" data-do="go" data-page="rules">How to play</button></div>
   </div></section>`;
+}
+
+function renderBar() {
+  $('setup').hidden = !side();
+  $('setup').querySelector('span').textContent = gameText(app.setup);
+  $('live').hidden = !live.game();
+  $('live').dataset.status = live.status();
+  const waiting = live.waiting().length;
+  $('live').textContent = `${STATUS[live.status()] ?? ''}${waiting && live.status() === 'offline' ? `, ${waiting} to send` : ''}`;
 }
 
 function render() {
@@ -77,8 +132,7 @@ function render() {
     if (link.dataset.page === next) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  $('setup').hidden = !sides[next];
-  $('setup').querySelector('span').textContent = gameText(app.setup);
+  renderBar();
   if (next === 'start') renderStart();
   else if (next === 'rules') page.innerHTML = rulesPage(app.setup);
   else sides[next].render();
@@ -92,6 +146,7 @@ function go(target) {
     app.setup = { ...app.setup, side: target };
     save(SETUP_KEY, app.setup);
   }
+  if (target === 'hide' && live.on()) sides.hide.offer(sides.seek.question());
   render();
   if (waiting && sides[target]) {
     const link = waiting;
@@ -141,11 +196,49 @@ const shared = {
       <button class="button" data-do="close">Back</button></div>`,
   }),
   setup: () => ({
-    key: 'setup',
+    key: `setup ${live.game()?.code} ${live.status()}`,
     close: true,
-    html: `<h2 id="sheet-title">Game setup</h2><p>Everyone has to choose the same, or your maps won’t match.</p>${setupFields()}
+    html: `<h2 id="sheet-title">Game setup</h2><p>Everyone has to choose the same, or your maps won’t match.${live.on() ? ' Changes here reach everyone in your live game.' : ''}</p>${setupFields()}${liveBlock()}
       <div class="sheet__actions"><button class="button button--main" data-do="close">Done</button>
-      <button class="button" data-do="send-setup">Send setup to the others</button></div>`,
+      ${live.on() ? '' : '<button class="button" data-do="send-setup">Send setup to the others</button>'}</div>`,
+  }),
+  live() {
+    const game = live.game();
+    if (!game) return null;
+    const unsent = live.waiting().length;
+    return {
+      key: `live ${game.code} ${live.status()} ${unsent}`,
+      close: true,
+      html: `<h2 id="sheet-title">Your live game</h2>
+        <p class="code">${showCode(game.code)}</p>
+        <p>${statusWords[live.status()] ?? ''}</p>
+        ${unsent ? `<p class="blocked">${unsent === 1 ? '1 message is' : `${unsent} messages are`} waiting to send.</p>` : ''}
+        <div class="sheet__actions">
+          ${live.on() ? '<button class="button button--main" data-do="invite">Invite the others</button>' : ''}
+          ${unsent ? '<button class="button" data-do="send-waiting">Send by chat or text instead</button>' : ''}
+          <button class="button" data-do="live-leave">Leave this game</button>
+          <button class="button" data-do="close">Back</button>
+        </div>`,
+    };
+  },
+  code: () => ({
+    key: 'code',
+    close: true,
+    html: `<h2 id="sheet-title">Enter a game code</h2>
+      <label class="field">The 8 letters and numbers in your invite
+        <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="12" placeholder="abcd-efgh"></label>
+      <div class="sheet__actions"><button class="button button--main" data-do="read-code">Continue</button>
+      <button class="button" data-do="close">Back</button></div>`,
+  }),
+  join: ({ code }) => ({
+    key: `join ${code}`,
+    close: true,
+    html: `<h2 id="sheet-title">Join this live game?</h2>
+      <p class="code">${showCode(code)}</p>
+      ${live.game() ? '<p>You’ll leave the live game you’re in now.</p>' : ''}
+      ${sides.seek.hasNotes() ? '<p>The seekers’ questions and answers saved on this phone will be replaced by the ones in the game. A hider’s cards and clock stay as they are.</p>' : ''}
+      <div class="sheet__actions"><button class="button button--main" data-do="live-join" data-code="${code}">Join game</button>
+      <button class="button" data-do="close">Back</button></div>`,
   }),
 };
 
@@ -179,6 +272,8 @@ function toast(text) {
   toastTimer = setTimeout(() => { toastBox.textContent = ''; }, 4500);
 }
 
+const shortGame = (setup) => gameText(setup).replace(/^./, (c) => c.toLowerCase());
+
 // Hands a message to the phone's share menu, or the clipboard. `then` runs once it has gone.
 async function share(text, then) {
   try {
@@ -194,10 +289,78 @@ async function share(text, then) {
   then();
 }
 
+// Live messages, oldest first. The seekers' notes are kept on every phone, so the
+// hider's knows which question is open, and a player can change sides.
+function takeMessages(messages) {
+  let news = '';
+  const hiding = app.setup.side === 'hide';
+  for (const { body, at, mine } of messages) {
+    const link = readMessage(body);
+    if (!link) continue;
+    let text = '';
+    if (link.type === 'setup') {
+      if (link.size !== app.setup.size || link.day !== app.setup.day) text = `The game is now a ${shortGame(link)}.`;
+      app.setup = { ...app.setup, size: link.size, day: link.day };
+      save(SETUP_KEY, app.setup);
+    } else {
+      text = sides.seek.take(link, { at, mine });
+      if (hiding) {
+        if (link.type === 'drop') text = sides.hide.callOff(link.id) ? 'The seekers took that question back.' : '';
+        else if (link.type === 'round') sides.hide.callOff(null);
+        else if (link.type !== 'done') text = '';
+      }
+    }
+    if (!mine) news = text || news;
+  }
+  if (hiding && sides.hide.offer(sides.seek.question())) {
+    news = 'The seekers have asked you a question.';
+    navigator.vibrate?.(200);
+  }
+  if (current !== 'rules') render();
+  if (news) toast(news);
+}
+
+async function startLive() {
+  toast('Starting a live game…');
+  try {
+    const code = await live.create();
+    if (await enterGame(code)) {
+      await app.post(`setup:${newId()}`, setupLink('', app.setup));
+      app.open({ type: 'live' });
+    }
+  } catch {
+    toast('Couldn’t reach the live server. Try again, or play with chat links.');
+  }
+}
+
+async function enterGame(code) {
+  const found = await live.join(code, () => sides.seek.clear());
+  if (!found) toast('There’s no live game with that code. Check it and try again.');
+  else toast('You’re in. Everyone’s phones will keep up with each other.');
+  render();
+  return found;
+}
+
+async function joinLive(code) {
+  toast('Joining…');
+  try {
+    if (await enterGame(code)) app.open(null);
+  } catch {
+    toast('Couldn’t reach the live server. Try again when you have signal.');
+  }
+}
+
+function offerGame(code) {
+  if (!canGoLive) toast('Live games aren’t set up on this site yet.');
+  else if (live.on() && live.game().code === code) toast('You’re already in that game.');
+  else app.open({ type: 'join', code });
+}
+
 function receive(link) {
-  if (link.type === 'setup') {
+  if (link.type === 'game') offerGame(link.code);
+  else if (link.type === 'setup') {
     changeSetup({ size: link.size, day: link.day });
-    toast(`Set up for a ${gameText(app.setup).replace(/^./, (c) => c.toLowerCase())}.`);
+    toast(`Set up for a ${shortGame(app.setup)}.`);
   } else if (side()) side().receive(link);
   else if (app.setup.side) {
     current = app.setup.side;
@@ -221,7 +384,7 @@ function readAddress() {
   // Clear it so a refresh or the back button doesn't open the same message twice.
   if (location.hash) window.history.replaceState(null, '', location.pathname + location.search);
   if (link) receive(link);
-  else if (/^#(ask|ans|play|setup)=/.test(hash)) toast('That link got cut short. Copy the whole message and paste it here instead.');
+  else if (/^#(ask|ans|play|setup|game)=/.test(hash)) toast('That link got cut short. Copy the whole message and paste it here instead.');
 }
 
 async function useLocation() {
@@ -242,6 +405,17 @@ async function useLocation() {
   }
 }
 
+function readCode() {
+  const code = tidyCode($('code').value);
+  if (isCode(code)) offerGame(code);
+  else toast('That code doesn’t look right. It has 8 letters and numbers.');
+}
+
+function chooseSetup(changes) {
+  changeSetup(changes);
+  app.post(`setup:${newId()}`, setupLink('', app.setup));
+}
+
 // Events --------------------------------------------------------------------
 
 const actions = {
@@ -260,6 +434,19 @@ const actions = {
     toast('');
     receive(link);
   },
+  live: () => app.open({ type: 'live' }),
+  'live-start': startLive,
+  'live-code': () => app.open({ type: 'code' }),
+  'read-code': readCode,
+  'live-join': ({ code }) => joinLive(code),
+  'live-leave': () => {
+    live.leave();
+    app.view = null;
+    render();
+    toast('You’ve left. Messages go through your group chat again.');
+  },
+  invite: () => share(`Join our live game of Lay Low: ${gameLink(app.base, live.game().code)}\nOr open the site and enter the code ${showCode(live.game().code)}.`, () => {}),
+  'send-waiting': () => share(live.waiting().filter(({ text, body }) => text !== body).map(({ text }) => text).join('\n\n') || live.waiting().map(({ body }) => app.base + body).join('\n'), () => {}),
   copied: () => {
     const { then } = app.view;
     app.open(null);
@@ -281,8 +468,8 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('change', ({ target }) => {
-  if (target.id === 'size') changeSetup({ size: target.value });
-  if (target.id === 'day') changeSetup({ day: Number(target.value) });
+  if (target.id === 'size') chooseSetup({ size: target.value });
+  if (target.id === 'day') chooseSetup({ day: Number(target.value) });
 });
 
 sheet.addEventListener('input', ({ target }) => {
@@ -294,7 +481,10 @@ sheet.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     event.preventDefault();
     if (sheet.dataset.close) app.open(null);
-  } else if (event.key === 'Enter' && event.target.tagName === 'INPUT') side()?.enter(event.target);
+  } else if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
+    if (event.target.id === 'code') readCode();
+    else side()?.enter(event.target);
+  }
 });
 
 sheet.addEventListener('cancel', (event) => {
@@ -303,10 +493,22 @@ sheet.addEventListener('cancel', (event) => {
 });
 
 window.addEventListener('hashchange', readAddress);
+window.addEventListener('online', () => live.sync());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) live.sync(); });
+
+// A chat link opens a second tab. This keeps the first one from falling behind.
+window.addEventListener('storage', ({ key }) => {
+  if (key === LIVE_KEY) live.reload();
+  else if (key === SETUP_KEY) app.setup = { ...(load(SETUP_KEY, validSetup) ?? app.setup), side: app.setup.side };
+  else if (key?.startsWith('lay-low')) Object.values(sides).forEach((one) => one.reload());
+  else return;
+  if (current !== 'rules') render();
+});
 setInterval(() => side()?.tick(), 1000);
 
 current = app.setup.side;
 render();
 readAddress();
+if (live.on()) live.sync();
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* still works online */ });

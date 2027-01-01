@@ -107,6 +107,25 @@ button:disabled { cursor: not-allowed; }
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+.live {
+  min-height: 32px;
+  margin-left: 4px;
+  padding: 0 10px;
+  border: 1.5px solid currentcolor;
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--soft);
+  font-weight: 700;
+}
+.live[data-status="live"] { color: var(--green); }
+.live[data-status="offline"], .live[data-status="over"] { color: var(--red); }
+.golive { margin-top: 20px; padding-top: 16px; border-top: 1.5px solid var(--line); }
+.golive > p { margin-top: 6px; }
+.code { margin-top: 12px; font: 800 3rem/1 var(--display); letter-spacing: 0.03em; color: var(--blue); user-select: all; }
+.panel details { margin-top: 14px; }
+.panel summary { min-height: 32px; font-weight: 600; cursor: pointer; }
+.setup + .where, .setup + .golive { margin-top: 20px; }
+
 a { color: var(--blue); }
 
 main { flex: 1; }

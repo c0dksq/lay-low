@@ -6,13 +6,13 @@ const PATIENCE = 2500;
 const FILES = [
   './', 'styles.css', 'favicon.svg',
   'patterns/back.svg', 'patterns/curse.svg', 'patterns/power.svg', 'patterns/time.svg',
-  'src/app.js', 'src/cards.js', 'src/clock.js', 'src/game.js', 'src/geo.js', 'src/hide.js', 'src/island.js',
-  'src/links.js', 'src/map.js', 'src/questions.js', 'src/rules.js', 'src/seek.js', 'src/seeker.js', 'src/ui.js',
+  'src/app.js', 'src/cards.js', 'src/clock.js', 'src/config.js', 'src/game.js', 'src/geo.js', 'src/hide.js', 'src/island.js',
+  'src/links.js', 'src/live.js', 'src/map.js', 'src/questions.js', 'src/rules.js', 'src/seek.js', 'src/seeker.js', 'src/ui.js',
 ];
 const FONTS = ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES.map((file) => new Request(file, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
@@ -21,7 +21,8 @@ async function respond(event) {
   const { request } = event;
   const cache = await caches.open(CACHE);
   const saved = await cache.match(request, { ignoreSearch: request.mode === 'navigate' });
-  const fresh = fetch(request).then((response) => {
+  // Hosts let browsers reuse files for a few minutes. Checking each time stops old and new files mixing.
+  const fresh = fetch(request, { cache: 'no-cache' }).then((response) => {
     if (response.ok) event.waitUntil(cache.put(request, response.clone()));
     return response;
   });

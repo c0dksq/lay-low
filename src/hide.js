@@ -4,7 +4,7 @@ import { QUESTIONS, SIZES } from './cards.js';
 import * as game from './game.js';
 import * as clock from './clock.js';
 import { answerFor, answerText, measureNote, questionText } from './questions.js';
-import { answerLink, playLink } from './links.js';
+import { answerLink, dropLink, playLink, roundLink } from './links.js';
 import { findStop, isOpen } from './seeker.js';
 import {
   $, cardSummary, cardTitle, clockTime, costName, costText, escapeHtml, KIND_NAMES, load, minutesOn, plural, save,
@@ -39,6 +39,21 @@ export function createHide(app) {
     app.view = null;
     store();
     app.render();
+  }
+
+  // In a live game, a sent message can't be taken back, so Undo stops there.
+  function sentNow() {
+    if (!app.live.on()) return;
+    history = [];
+    store();
+    app.render();
+  }
+
+  // A question arriving or being cancelled isn't something Undo should reverse.
+  function everywhere(change) {
+    state = change(state);
+    history = history.map(change);
+    store();
   }
 
   function setRun(changes) {
@@ -168,7 +183,7 @@ export function createHide(app) {
     } else {
       action = `<p class="answer"><span>Your answer</span> <b>${escapeHtml(answerText(ask, answerFor(ask, here)))}</b></p>
         <div class="row"><button class="button button--main" data-do="send-answer">Send answer and draw</button>
-        <button class="button" data-do="answered">I’ve told them already</button></div>`;
+        ${app.live.on() ? '' : '<button class="button" data-do="answered">I’ve told them already</button>'}</div>`;
     }
     return `<h2 id="ask-title">${question.name} question</h2>
       <p class="envelope__question">${escapeHtml(questionText(ask))}</p>
@@ -194,7 +209,9 @@ export function createHide(app) {
     if (state.freeQuestions) notes.push('Local knowledge is active: their next question earns you no cards.');
     if (state.extraDraws) notes.push(`Open tab is active: 2 extra cards for the next ${plural(state.extraDraws, 'question')}.`);
     $('ask').innerHTML = `<h2 id="ask-title">Waiting for a question</h2>
-      <p>Tap the link in the seekers’ message and it opens here. If that doesn’t work, paste the message.</p>
+      <p>${app.live.on()
+        ? 'The seekers’ questions appear here while this page is open. Your phone won’t buzz, so look in now and then.'
+        : 'Tap the link in the seekers’ message and it opens here. If that doesn’t work, paste the message.'}</p>
       <div class="row"><button class="button" data-do="paste">Paste a message</button></div>
       ${notes.map((note) => `<p class="envelope__note">${note}</p>`).join('')}
       <h3 class="envelope__sub">Answered one in person? Draw for it:</h3>
@@ -290,12 +307,12 @@ export function createHide(app) {
   };
 
   const tellSheet = (played) => ({
-    key: `tell ${state.log.length}`,
+    key: `tell ${state.log.length} ${app.live.on()}`,
     html: `<h2 id="sheet-title">Tell the seekers</h2>
       <p class="message">${escapeHtml(game.messageFor(state, played))}</p>
       <div class="sheet__actions">
-        <button class="button button--main" data-do="tell">Send message</button>
-        <button class="button" data-do="dismiss">Done</button>
+        <button class="button button--main" data-do="tell">${app.live.on() ? 'Send to seekers' : 'Send message'}</button>
+        ${app.live.on() ? '' : '<button class="button" data-do="dismiss">Done</button>'}
         <button class="button" data-do="undo">Take it back</button>
       </div>`,
   });
@@ -355,7 +372,7 @@ export function createHide(app) {
       key: 'new',
       close: true,
       html: `<h2 id="sheet-title">Start a new round?</h2>
-        <p>This resets your clock, empties your hand and shuffles a full deck.</p>
+        <p>This resets your clock, empties your hand and shuffles a full deck.${app.live.on() ? ' It also clears every seeker’s map and answers.' : ''}</p>
         <div class="sheet__actions">
           <button class="button button--main" data-do="restart">Start new round</button>
           <button class="button" data-do="close">Keep this one</button>
@@ -427,7 +444,25 @@ export function createHide(app) {
     const ask = state.incoming;
     const answer = answerFor(ask, stop());
     const text = `${questionText(ask)}\n\nMy answer: ${answerText(ask, answer)}\n\n${answerLink(app.base, ask, answer)}`;
-    app.share(text, () => commit(game.answerIncoming(state)));
+    app.send(`ans:${ask.id}`, text, () => {
+      commit(game.answerIncoming(state));
+      sentNow();
+    });
+  }
+
+  function answered() {
+    const ask = state.incoming;
+    commit(game.answerIncoming(state));
+    if (ask.cat !== 'photo' || !app.live.on()) return;
+    app.post(`ans:${ask.id}`, answerLink('', ask, 'sent'));
+    sentNow();
+  }
+
+  function ignore() {
+    const { id } = state.incoming;
+    commit(game.setAside(state));
+    app.post(`drop:${id}`, dropLink(id));
+    sentNow();
   }
 
   function sendResult() {
@@ -447,8 +482,8 @@ export function createHide(app) {
       type: 'stops', title: 'Choose your hiding stop', day: app.setup.day, pick: (key) => setRun({ stop: key }),
     }),
     'send-answer': sendAnswer,
-    answered: () => commit(game.answerIncoming(state)),
-    'set-aside': () => commit(game.setAside(state)),
+    answered,
+    'set-aside': ignore,
     answer: ({ id }) => commit(game.answerQuestion(state, id)),
     cancel: () => commit(game.cancelDraw(state)),
     open: ({ uid }) => app.open({ type: 'card', uid }),
@@ -461,7 +496,10 @@ export function createHide(app) {
     play: ({ uid }) => play(uid),
     discard: ({ uid }) => commit(game.discardCard(state, uid)),
     dismiss: () => commit(game.dismiss(state)),
-    tell: () => app.share(message(state.announce), () => commit(game.dismiss(state))),
+    tell: () => app.send(`play:${state.announce.uid}`, message(state.announce), () => {
+      commit(game.dismiss(state));
+      sentNow();
+    }),
     restart: () => {
       run = { stop: null, clock: clock.newClock(), before: null };
       history = [];
@@ -469,6 +507,8 @@ export function createHide(app) {
       app.view = null;
       store();
       app.render();
+      const id = game.newId();
+      app.post(`round:${id}`, roundLink(id));
     },
     undo,
   };
@@ -488,6 +528,23 @@ export function createHide(app) {
 
   return {
     mount, render, sheet, tick, actions, receive,
+    // Shows the open question in a live game. True if the hider hasn't seen it before.
+    offer(ask) {
+      if (!ask || state.incoming || state.answered.includes(ask.id)) return false;
+      everywhere((s) => game.receive(s, ask));
+      return true;
+    },
+    // True if the question that was called off is the one on screen.
+    callOff(id) {
+      if (!state.incoming || (id && state.incoming.id !== id)) return false;
+      everywhere(game.setAside);
+      return true;
+    },
+    reload() {
+      const fresh = load(DECK_KEY, (value) => game.isValidSave(value?.state));
+      if (fresh) [state, history] = [fresh.state, (fresh.history ?? []).filter(game.isValidSave)];
+      run = load(RUN_KEY, (value) => value && 'clock' in value) ?? run;
+    },
     enter: (input) => { if (input.id === 'note') play(app.view.uid); },
   };
 }

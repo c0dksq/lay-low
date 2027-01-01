@@ -1,12 +1,12 @@
 // The seekers' screens: the map, the questions, what they've learned and any curses.
 
-import { CARDS, QUESTIONS, SIZES } from './cards.js';
+import { QUESTIONS, SIZES } from './cards.js';
 import { cardInfo, fill } from './game.js';
 import { countText } from './clock.js';
 import { miles, milesText } from './geo.js';
 import { IslandMap } from './map.js';
 import { answersTo, answerText, askProblem, CATEGORIES, optionOf, questionText } from './questions.js';
-import { askLink } from './links.js';
+import { answerLink, askLink, doneLink, dropLink, roundLink } from './links.js';
 import * as seek from './seeker.js';
 import {
   $, agoText, clockTime, dayText, escapeHtml, load, placeLabel, plural, save, stopBuses, stopLabel, whereText,
@@ -79,19 +79,39 @@ export function createSeek(app) {
             <span class="ticket__name">${info.name}</span>
             <span class="ticket__rule">${fill(info.tell, app.setup.size)}</span>
             ${curse.note ? `<span class="ticket__cost"><b>${info.ask.replace('Your', 'Their')}:</b> ${escapeHtml(curse.note)}</span>` : ''}
-            <button class="button" data-do="curse-done" data-at="${curse.at}">Done</button>
+            <button class="button" data-do="curse-done" data-uid="${curse.uid}">Done</button>
           </div></li>`;
       }).join('')}</ul></section>`;
   }
 
+  const answerButtons = (pending, main) => answersTo(pending).map(({ key, text }) =>
+    `<button class="button${main ? ' button--main' : ''}" data-do="answer" data-key="${key}">${escapeHtml(text)}</button>`).join('');
+
+  function livePendingHtml() {
+    const { pending } = state;
+    return `<section class="panel" aria-labelledby="pending-title">
+      <h2 id="pending-title">${pending.sent ? 'Waiting for an answer' : 'Sending your question'}</h2>
+      <p class="envelope__question">${escapeHtml(questionText(pending))}</p>
+      <p>${pending.sent
+        ? `Asked ${agoText(pending.askedAt)}. The answer will appear here. The hider’s phone won’t buzz, so give them a nudge in the chat.`
+        : 'It goes out as soon as there’s signal. Keep this page open.'}</p>
+      <div class="row">
+        <button class="button" data-do="resend">Nudge in chat</button>
+        <button class="button" data-do="withdraw">Cancel question</button>
+      </div>
+      <details><summary>Got the answer another way?</summary>
+        <div class="row">${answerButtons(pending)}<button class="button" data-do="answer" data-key="refused">No comment</button></div>
+      </details></section>`;
+  }
+
   function pendingHtml() {
     const { pending } = state;
+    if (app.live.on()) return livePendingHtml();
     return `<section class="panel" aria-labelledby="pending-title">
       <h2 id="pending-title">Waiting for an answer</h2>
       <p class="envelope__question">${escapeHtml(questionText(pending))}</p>
       <p>Asked ${agoText(pending.askedAt)}. Tap the link in the hider’s reply, or put their answer in yourself.</p>
-      <div class="row">${answersTo(pending).map(({ key, text }) =>
-        `<button class="button button--main" data-do="answer" data-key="${key}">${escapeHtml(text)}</button>`).join('')}</div>
+      <div class="row">${answerButtons(pending, true)}</div>
       <div class="row">
         <button class="button" data-do="answer" data-key="refused">No comment</button>
         ${pending.cat === 'thermometer' ? '' : '<button class="button" data-do="scrambled">Scrambled</button>'}
@@ -135,7 +155,7 @@ export function createSeek(app) {
     $('notebook').innerHTML = `${whereHtml()}${cursesHtml()}${state.pending ? pendingHtml() : askHtml()}${cluesHtml()}
       <div class="row">
         <button class="button" data-do="paste">Paste a message</button>
-        <button class="button" data-do="moved">They’ve moved</button>
+        ${app.live.on() ? '' : '<button class="button" data-do="moved">They’ve moved</button>'}
         <button class="button" data-do="new">New round</button>
       </div>`;
     tick();
@@ -241,7 +261,7 @@ export function createSeek(app) {
       key: 'new',
       close: true,
       html: `<h2 id="sheet-title">Start a new round?</h2>
-        <p>This clears your questions, answers and curses, and puts every stop back on the map.</p>
+        <p>This clears your questions, answers and curses, and puts every stop back on the map.${app.live.on() ? ' It does the same for everyone in the live game.' : ''}</p>
         <div class="sheet__actions"><button class="button button--main" data-do="restart">Start new round</button>
         <button class="button" data-do="close">Keep this one</button></div>`,
     }),
@@ -268,7 +288,25 @@ export function createSeek(app) {
 
   function send() {
     const { ask } = app.view;
-    app.share(questionMessage(ask), () => commit(seek.ask(state, ask)));
+    if (state.pending) {
+      app.open(null);
+      app.toast('There’s already a question waiting for an answer.');
+      return;
+    }
+    app.send(`ask:${ask.id}`, questionMessage(ask), () => commit(seek.ask(state, ask)));
+  }
+
+  // A live game closes questions in the order the server has them, so these wait to come back.
+  function answer(key) {
+    const { pending } = state;
+    if (app.live.on()) app.post(`ans:${pending.id}`, answerLink('', pending, key));
+    else commit(seek.resolve(state, pending, key));
+  }
+
+  function withdraw() {
+    const { id } = state.pending;
+    if (app.live.on()) app.post(`drop:${id}`, dropLink(id));
+    else commit(seek.withdraw(state));
   }
 
   function scrambled(random) {
@@ -284,11 +322,14 @@ export function createSeek(app) {
     draft: ({ cat, opt }) => app.open({ type: 'confirm', ask: draft(cat, opt) }),
     send,
     resend: () => app.share(questionMessage(state.pending), () => {}),
-    answer: ({ key }) => commit(seek.resolve(state, state.pending, key)),
+    answer: ({ key }) => answer(key),
     scrambled: () => scrambled(),
-    withdraw: () => commit(seek.withdraw(state)),
+    withdraw,
     forget: ({ id }) => commit(seek.removeClue(state, id)),
-    'curse-done': ({ at }) => commit(seek.finishCurse(state, Number(at))),
+    'curse-done': ({ uid }) => {
+      commit(seek.finishCurse(state, uid));
+      app.post(`done:${uid}`, doneLink(uid));
+    },
     'thermo-start': () => {
       commit({ ...state, thermo: { ...state.me, time: Date.now() } });
       app.toast('Thermometer started. Off you go.');
@@ -301,44 +342,40 @@ export function createSeek(app) {
     restart: () => {
       commit(seek.newSearch());
       map.fitAll();
+      const id = seek.newId();
+      app.post(`round:${id}`, roundLink(id));
     },
   };
 
-  function receivePlay({ uid, id, note }) {
-    if (state.seen.includes(uid)) return app.toast('You’ve already opened that one.');
-    const seen = [...state.seen, uid].slice(-200);
-    const info = CARDS.find((card) => card.id === id);
-    if (info.kind === 'curse') {
-      commit(seek.addCurse({ ...state, seen }, id, note));
-      return app.toast(`You’ve been cursed: ${info.name}`);
-    }
-    if (info.moves) {
-      const minutes = info.lasts[SIZES.indexOf(app.setup.size)];
-      commit({ ...seek.hiderMoved(state), seen, hold: Date.now() + minutes * 60000 });
-      return app.toast(`The hider is moving. Stay put for ${minutes} minutes.`);
-    }
-    if (!state.pending) return app.toast('That card answers a question, but you aren’t waiting on one.');
-    state = { ...state, seen };
-    if (id === 'scramble') return scrambled(seek.seeded(uid));
-    commit(seek.resolve(state, state.pending, 'refused'));
-    return app.toast('No comment from the hider.');
-  }
+  const settings = () => ({ size: app.setup.size, day: day() });
 
+  // A message from a chat link.
   function receive(link) {
-    if (link.type === 'play') return receivePlay(link);
-    if (link.type === 'ask') {
-      if (state.seen.includes(link.ask.id)) return app.toast('That question is already in your notes.');
-      if (state.pending) return app.toast('You’re still waiting on another question. Answer or cancel it first.');
-      commit(seek.ask(state, link.ask));
-      return app.toast('Question added to your notes.');
-    }
-    const next = seek.resolve(state, link.ask, link.answer);
-    if (next === state) return app.toast('You’ve already logged that answer.');
-    const before = seek.remaining(state, day()).length;
-    commit(next);
-    const ruledOut = before - seek.remaining(state, day()).length;
-    return app.toast(`${answerText(link.ask, link.answer)}. ${ruledOut ? `${plural(ruledOut, 'stop')} ruled out.` : 'Nothing new ruled out.'}`);
+    const { state: next, text } = seek.take(state, link, settings());
+    if (next !== state) commit(next);
+    app.toast(text);
   }
 
-  return { mount, render, sheet, tick, actions, receive, enter: () => {} };
+  return {
+    mount, render, sheet, tick, actions, receive,
+    enter: () => {},
+    // A live message. The app draws the page once it has passed on the whole batch.
+    take(link, meta) {
+      const { state: next, text = '', post } = seek.take(state, link, { ...settings(), ...meta, live: true });
+      state = next;
+      save(KEY, state);
+      if (post) app.post(`ask:${post.id}`, askLink('', post), questionMessage(post));
+      return text;
+    },
+    // The open question, once the live game has it.
+    question: () => (state.pending?.sent ? state.pending : null),
+    hasNotes: () => Boolean(state.pending || state.clues.length || state.curses.length),
+    clear() {
+      state = { ...seek.newSearch(), me: state.me };
+      save(KEY, state);
+    },
+    reload() {
+      state = load(KEY, seek.isValidSearch) ?? state;
+    },
+  };
 }

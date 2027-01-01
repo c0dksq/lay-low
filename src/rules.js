@@ -5,6 +5,7 @@ import { ROUTES, STATIONS, TIMETABLE } from './island.js';
 import { CATEGORIES } from './questions.js';
 import { HIDING_MINUTES } from './clock.js';
 import { MIN_BUSES } from './seeker.js';
+import { canGoLive } from './live.js';
 import { cardSummary, costText, gameText } from './ui.js';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -43,7 +44,9 @@ const SECTIONS = [
   ['before', 'Before you start', (size) => `
     <ul>
       <li>Everyone opens this site and sets the same game length and day. You can send the setup to the others from the first screen.</li>
-      <li>Make a group chat with everyone in it. All the questions and answers go through it.</li>
+      <li>Make a group chat with everyone in it. ${canGoLive ? 'You need it for photos, and for anything that won’t send another way.' : 'All the questions and answers go through it.'}</li>
+      ${canGoLive ? `<li>One of you starts a live game and sends the invite to the chat. Questions, answers and curses then appear on everyone’s phone while the site is open. Without signal, they wait and go out when it’s back.</li>
+      <li>Phones don’t buzz for live messages, so nudge the hider in the chat when you ask something.</li>` : ''}
       <li>Seekers turn on live location sharing, in WhatsApp or similar, so the hider can watch them coming. The hider’s stays off.</li>
       <li>Pick a finish time that gets everyone home. Check the last buses below before you choose it.</li>
       <li>Bring a coin, a pen, paper and a charged phone.</li>
